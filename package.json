@@ -1,0 +1,50 @@
+{
+  "name": "bulk-video-downloader",
+  "version": "0.1.0",
+  "description": "Download videos in bulk from YouTube, TikTok, Instagram Reels, Facebook, X (Twitter), Vimeo, and 1,000+ sites as MP4, MP3, or M4A from Node.js. Concurrent worker pool, channel/playlist expansion, CSV report, zero dependencies.",
+  "license": "MIT",
+  "type": "module",
+  "main": "./index.js",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    }
+  },
+  "bin": {
+    "bulk-video-downloader": "bin/cli.js"
+  },
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "bin/cli.js",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.*js"
+  },
+  "keywords": [
+    "bulk-video-downloader",
+    "video-downloader",
+    "youtube-downloader",
+    "tiktok-downloader",
+    "instagram-downloader",
+    "facebook-video-downloader",
+    "twitter-video-downloader",
+    "batch-download",
+    "playlist-downloader",
+    "channel-downloader",
+    "mp4",
+    "mp3",
+    "yt-dlp",
+    "nodejs",
+    "suprsonic"
+  ],
+  "homepage": "https://suprsonic.ai/youtube-channel-downloader?utm_source=bulk-video-downloader-js&utm_medium=npm",
+  "author": "Suprsonic <support@suprsonic.ai>"
+}
