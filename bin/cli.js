@@ -1,14 +1,25 @@
 #!/usr/bin/env node
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { downloadBatch, expandList, extractUrls } from "../index.js";
+import { downloadBatch, expandList, extractUrls, savedKey, signIn } from "../index.js";
 
 const args = process.argv.slice(2);
 if (args.length === 0 || args.includes("--help") || args.includes("-h")) {
   console.log(
-    "Usage: bulk-video-downloader <file-or-url...> [--out videos] [--format mp4|mp3|m4a] [--quality 720|1080] [--workers 4] [--limit 50] [--expand] [--dry-run] [--report]",
+    "Usage: bulk-video-downloader <file-or-url...> [--out videos] [--format mp4|mp3|m4a] [--quality 720|1080] [--workers 4] [--limit 50] [--expand] [--dry-run] [--report]\n" +
+      "       bulk-video-downloader login    connect this machine to a Suprsonic account (25 free credits, no card)",
   );
   process.exit(args.length === 0 ? 1 : 0);
+}
+
+if (args[0] === "login") {
+  try {
+    await signIn();
+    process.exit(0);
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err));
+    process.exit(1);
+  }
 }
 
 const VALUE_FLAGS = new Set(["--out", "-o", "--format", "-f", "--quality", "-q", "--workers", "-w", "--limit", "-n"]);
@@ -76,6 +87,13 @@ try {
     console.log(`${urls.length} URL(s), format=${format}, quality=${quality}, estimated max credits=${urls.length * perVideo}`);
     for (const u of urls) console.log(u);
     process.exit(0);
+  }
+
+  // Somebody at a terminal is asked to sign in here, once. A script or a server has nobody to ask, and is told how instead.
+  const hasKey = Boolean((process.env.SUPRSONIC_API_KEY ?? "").trim() || savedKey());
+  if (!hasKey && process.stdin.isTTY && process.stderr.isTTY) {
+    console.error(`${urls.length === 1 ? "This video" : `These ${urls.length} videos`} cost at most ${urls.length * perVideo} credits. It needs you to sign in once.`);
+    await signIn({ say: console.error });
   }
 
   const summary = await downloadBatch(urls, {

@@ -4,13 +4,14 @@
  * automatic polling, CSV report export, and no cookies, ffmpeg, or proxies required on your server.
  */
 
-import { createWriteStream } from "node:fs";
+import { createWriteStream, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { homedir } from "node:os";
+import { basename, dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
-export const VERSION = "0.1.0";
+export const VERSION = "0.1.2";
 export const DEFAULT_BASE_URL = "https://suprsonic.ai";
 export const KEY_URL =
   "https://suprsonic.ai/get-api-key?utm_source=bulk-video-downloader-js&utm_medium=npm";
@@ -18,12 +19,80 @@ export const KEY_URL =
 const USER_AGENT = `bulk-video-downloader-js/${VERSION}`;
 const URL_PATTERN = /https?:\/\/[^\s"'<>`,;)\]]+/gi;
 
+/** Where a sign-in keeps the key of this machine: one file for all of Suprsonic's tools. */
+export function keyFile() {
+  return join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "suprsonic", "key");
+}
+
+/** The key an earlier sign-in left on this machine, or an empty string. */
+export function savedKey() {
+  try {
+    return readFileSync(keyFile(), "utf8").trim();
+  } catch {
+    return "";
+  }
+}
+
+function saveKey(key) {
+  const path = keyFile();
+  const fresh = `${path}.${process.pid}`;
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(fresh, `${key}\n`, { mode: 0o600 }); // its owner's alone, and put in place whole
+  renameSync(fresh, path);
+  return path;
+}
+
 function resolveKey(apiKey) {
-  const key = (apiKey ?? process.env.SUPRSONIC_API_KEY ?? "").trim();
+  const key = (apiKey ?? process.env.SUPRSONIC_API_KEY ?? "").trim() || savedKey();
   if (!key) {
-    throw new Error(`Set SUPRSONIC_API_KEY or pass { apiKey }. Get 25 free credits (no card): ${KEY_URL}`);
+    throw new Error(
+      `No Suprsonic key. Run "npx bulk-video-downloader login" (it shows a link and keeps the key on this machine), ` +
+        `or set SUPRSONIC_API_KEY. 25 free credits, no card: ${KEY_URL}`,
+    );
   }
   return key;
+}
+
+/**
+ * A key for the person at this terminal with nothing to copy: they open the link `say` shows, on any device, and allow it
+ * (OAuth's device grant, RFC 8628). The key is kept on this machine and returned; throws when nobody allowed it.
+ */
+export async function signIn({
+  say = console.log,
+  baseUrl,
+  fetchImpl = globalThis.fetch,
+  sleep = (ms) => new Promise((done) => setTimeout(done, ms)),
+} = {}) {
+  const ask = async (url, fields) => {
+    const response = await fetchImpl(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded", "User-Agent": USER_AGENT },
+      body: new URLSearchParams(fields).toString(),
+    });
+    return response.json();
+  };
+  const asked = await ask(`${normalizeBase(baseUrl)}/v1/oauth/device`, { client_id: "bulk-video-downloader-js" });
+  if (!asked?.verification_uri_complete) {
+    throw new Error(`Suprsonic could not start a sign-in. Make a key here instead: ${KEY_URL}`);
+  }
+  say(
+    `Open this link on any device and allow it, and this goes on by itself:\n\n  ${asked.verification_uri_complete}\n\n` +
+      `It shows the code ${asked.user_code}. A new account gets 25 free credits, no card. ` +
+      `Waiting ${Math.floor(asked.expires_in / 60)} minutes at most.`,
+  );
+  let pause = asked.interval || 5;
+  for (let waited = 0; waited < asked.expires_in; waited += pause) {
+    await sleep(pause * 1000);
+    // A connection that drops while somebody signs in is no answer.
+    const answer = await ask(asked.token_endpoint, { grant_type: asked.grant_type, device_code: asked.device_code }).catch(() => null);
+    if (answer?.access_token) {
+      say(`Signed in. The key is kept in ${saveKey(answer.access_token)}`);
+      return answer.access_token;
+    }
+    if (answer?.error === "slow_down") pause += 5;
+    else if (answer?.error && answer.error !== "authorization_pending") break;
+  }
+  throw new Error(`Nobody allowed the sign-in. Run it again, or make a key here: ${KEY_URL}`);
 }
 
 function normalizeBase(baseUrl) {

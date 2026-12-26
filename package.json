@@ -1,6 +1,6 @@
 {
   "name": "bulk-video-downloader",
-  "version": "0.1.0",
+  "version": "0.1.2",
   "description": "Download videos in bulk from YouTube, TikTok, Instagram Reels, Facebook, X (Twitter), Vimeo, and 1,000+ sites as MP4, MP3, or M4A from Node.js. Concurrent worker pool, channel/playlist expansion, CSV report, zero dependencies.",
   "license": "MIT",
   "type": "module",
@@ -46,5 +46,9 @@
     "suprsonic"
   ],
   "homepage": "https://suprsonic.ai/youtube-channel-downloader?utm_source=bulk-video-downloader-js&utm_medium=npm",
-  "author": "Suprsonic <support@suprsonic.ai>"
+  "author": "Suprsonic <support@suprsonic.ai>",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/founden-bot/bulk-video-downloader-js.git"
+  }
 }

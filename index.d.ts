@@ -8,6 +8,20 @@ export interface BaseOptions {
   fetchImpl?: typeof fetch;
 }
 
+export interface SignInOptions {
+  say?: (words: string) => void;
+  baseUrl?: string;
+  fetchImpl?: typeof fetch;
+  sleep?: (ms: number) => Promise<unknown>;
+}
+
+/** Where a sign-in keeps the key of this machine. */
+export declare function keyFile(): string;
+/** The key an earlier sign-in left on this machine, or an empty string. */
+export declare function savedKey(): string;
+/** Shows a link through `say`, waits until the person allowed it, keeps the key on this machine and returns it. */
+export declare function signIn(options?: SignInOptions): Promise<string>;
+
 export interface ListedVideo {
   id: string;
   url: string;
