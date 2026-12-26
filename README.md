@@ -87,3 +87,20 @@ Try Suprsonic capabilities directly in your browser (25 free credits on signup, 
 - **Web Data & Enrichment:** [Email Verifier](https://suprsonic.ai/email-verifier), [Work Email Finder](https://suprsonic.ai/email-finder), [Phone Validator](https://suprsonic.ai/phone-validator), [Google Maps Scraper](https://suprsonic.ai/google-maps-scraper), [Company Enrichment](https://suprsonic.ai/company-enrichment), [Website Screenshot](https://suprsonic.ai/website-screenshot)
 - **Document AI & Media:** [Invoice OCR Parser](https://suprsonic.ai/invoice-parser), [Background Remover](https://suprsonic.ai/background-remover), [File Converter](https://suprsonic.ai/file-converter), [JSON Extractor](https://suprsonic.ai/json-extractor)
 - **Ecosystem:** [14 Agent Skills](https://github.com/founden-bot/suprsonic-skills) | [20 Live Hugging Face Spaces](https://huggingface.co/suprsonic) | [n8n Verified Node & 9 Blueprints](https://github.com/founden-bot/n8n-suprsonic-workflows)
+
+## Run in Docker (`linux/amd64` & `linux/arm64`)
+
+Download full playlists, channels, or URL lists in parallel on any server or CI runner with zero Node/yt-dlp setup:
+
+```bash
+docker run --rm \
+  -v "$PWD/videos:/videos" \
+  -e SUPRSONIC_API_KEY="omk_your_key" \
+  suprsonicai/bulk-video-downloader --expand "https://www.youtube.com/@channel" --limit 25 --out /videos --report
+```
+
+- **Docker Hub:** `suprsonicai/bulk-video-downloader:latest`
+- **GHCR:** `ghcr.io/founden-bot/bulk-video-downloader-js:latest`
+- **Web channel downloader:** [suprsonic.ai/youtube-channel-downloader](https://suprsonic.ai/youtube-channel-downloader?utm_source=dockerhub&utm_medium=bulk_video_downloader)
+- **Free API key (25 credits, no card):** [suprsonic.ai/get-api-key](https://suprsonic.ai/get-api-key?utm_source=dockerhub&utm_medium=bulk_video_downloader)
+- **Pro Annual Pass ($290 for 24,000 non-expiring credits):** [suprsonic.ai/get-api-key?buy_pack=annual_pro_290](https://suprsonic.ai/get-api-key?buy_pack=annual_pro_290&utm_source=dockerhub&utm_medium=bulk_video_downloader)
