@@ -20,7 +20,7 @@ A successful MP4 costs 3 credits. MP3 or M4A costs 2. A 24-credit limit covers e
 
 ## Resume a list
 
-Run the same command with the same folder and account. A completed file stays in place. If you run out of credits, the downloader stops starting requests, lets those already in progress finish and shows the payment link. [Packs](https://suprsonic.ai/plans?utm_source=bulk-video-downloader-js&utm_medium=npm) start at $9 for 500 credits. They do not expire. After checkout, run the command again.
+Run the same command with the same folder and account. A completed file stays in place. If you run out of credits, the downloader stops starting requests, lets those already in progress finish and shows the payment link. [Packs](https://suprsonic.ai/plans?utm_source=bulk-video-downloader-js&utm_medium=npm) start at $9 for 500 credits, valid for 12 months. After checkout, run the command again.
 
 - `--max-credits` applies to the whole folder, including previous runs and uncertain requests. Pass it on each run. Raising it from 24 to 60 allows 36 more credits if the folder has already used 24. Without the option, there is no local spending limit.
 - Keep the private `.suprsonic-downloads` folder with your files. It stores job IDs, retry keys and credit receipts. A lost initial response outside the 24-hour retry window is flagged for review. A deleted or expired file is never silently bought again.
