@@ -5,13 +5,17 @@
  */
 
 import { createWriteStream, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
+import { link, mkdir, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { setTimeout as wait } from "node:timers/promises";
+import { randomUUID } from "node:crypto";
+import { stripVTControlCharacters } from "node:util";
+import { lockDirectory, prepare } from "./queue.js";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
-export const VERSION = "0.1.2";
+export const VERSION = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8")).version;
 export const DEFAULT_BASE_URL = "https://suprsonic.ai";
 export const KEY_URL =
   "https://suprsonic.ai/get-api-key?utm_source=bulk-video-downloader-js&utm_medium=npm";
@@ -114,11 +118,12 @@ export function extractUrls(text) {
   return [...seen];
 }
 
-async function postJson(endpoint, body, { apiKey, baseUrl, fetchImpl = globalThis.fetch, authRequired = true } = {}) {
+async function postJson(endpoint, body, { apiKey, baseUrl, fetchImpl = globalThis.fetch, authRequired = true, requestKey, signal, agent = USER_AGENT } = {}) {
   const headers = {
     "Content-Type": "application/json",
-    "User-Agent": USER_AGENT,
+    "User-Agent": agent,
   };
+  if (requestKey) headers["Idempotency-Key"] = requestKey;
   if (authRequired) {
     headers.Authorization = `Bearer ${resolveKey(apiKey)}`;
   }
@@ -127,13 +132,15 @@ async function postJson(endpoint, body, { apiKey, baseUrl, fetchImpl = globalThi
     method: "POST",
     headers,
     body: JSON.stringify(body),
+    signal,
+    redirect: "error",
   });
   const payload = await response.json().catch(() => ({}));
   if (!response.ok || !payload?.success) {
     const err = payload?.error ?? payload?.detail ?? payload ?? {};
     const errObj = typeof err === "object" && err !== null ? err : { message: String(err) };
-    const baseMsg = errObj.message || errObj.detail || errObj.title || `HTTP ${response.status}`;
-    const payUrl = errObj.payment_url || null;
+    const baseMsg = String(errObj.message || errObj.detail || errObj.title || `HTTP ${response.status}`);
+    const payUrl = typeof errObj.payment_url === "string" ? errObj.payment_url : null;
     const alt = errObj.alternative_action || null;
     let message = baseMsg;
     if (payUrl && !message.includes(payUrl)) {
@@ -141,17 +148,19 @@ async function postJson(endpoint, body, { apiKey, baseUrl, fetchImpl = globalThi
     } else if (alt && !message.includes(alt)) {
       message = `${message} ${alt}`;
     }
-    const error = new Error(message);
+    const error = new Error(stripVTControlCharacters(String(message)));
+    error.refused = response.status !== 409 && (payload?.success === false || (response.status >= 400 && response.status < 500));
     error.status = response.status;
     error.code = errObj.code ?? null;
     error.paymentUrl = payUrl;
     throw error;
   }
+  if (response.headers.get("Idempotent-Replayed") === "true") payload.replayed = true;
   return payload;
 }
 
-async function sleep(ms) {
-  await new Promise((resolve) => setTimeout(resolve, ms));
+function sleep(ms, signal) {
+  return wait(ms, undefined, { signal });
 }
 
 /**
@@ -204,31 +213,73 @@ export async function downloadVideo(url, options = {}) {
   if (endSeconds !== undefined) requestBody.end_seconds = endSeconds;
   if (webhookUrl !== undefined) requestBody.webhook_url = webhookUrl;
 
-  let payload = await postJson("/v1/video/download", requestBody, { apiKey, baseUrl, fetchImpl });
-  let data = payload.data ?? {};
+  const { receipt, update, signal, agent } = options;
   const deadline = Date.now() + maxWaitMs;
-
-  while (!webhookUrl && data.status === "processing" && data.job_id) {
+  let jobId = receipt?.jobId;
+  let requestKey = receipt?.key;
+  let data;
+  let delivered = 0;
+  let used = receipt?.used ?? 0;
+  let replayed = false;
+  while (true) {
+    signal?.throwIfAborted();
+    const payload = await postJson("/v1/video/download", jobId ? { job_id: jobId } : requestBody,
+      { apiKey, baseUrl, fetchImpl, requestKey, signal, agent });
+    data = payload.data ?? {};
+    jobId = data.job_id || jobId;
+    if (webhookUrl || data.status !== "processing") {
+      replayed = Boolean(payload.replayed);
+      delivered = replayed ? 0 : (payload.credits_used ?? 0);
+      used = Math.max(used, payload.credits_used ?? 0);
+      // The service charges upon delivery of the link. Record that before opening it.
+      update?.({ jobId, reserved: 0, used, delivered: true, key: randomUUID() }, delivered);
+      break;
+    }
+    if (!jobId) throw new Error("Missing job ID for a processing download.");
+    requestKey = randomUUID();
+    update?.({ jobId, key: requestKey, started: Date.now() });
     if (Date.now() >= deadline) {
-      throw new Error(`Video download timed out while processing (job_id: ${data.job_id})`);
+      throw new Error("Still processing. Resume with job " + jobId);
     }
     const waitSeconds = Number(data.retry_after_seconds ?? 5);
-    await sleepImpl(Math.max(0, Math.min(waitSeconds * 1000, deadline - Date.now())));
-    payload = await postJson("/v1/video/download", { job_id: data.job_id }, { apiKey, baseUrl, fetchImpl });
-    data = payload.data ?? {};
+    await sleepImpl(Math.max(0, Math.min(waitSeconds * 1000, deadline - Date.now())), signal);
   }
 
   let savedPath = null;
+  if (!webhookUrl && !data.download_url) throw new Error("No file link in the response.");
   if ((outputDir || outputPath) && data.download_url) {
     const safeName = basename(data.filename || `video-${Date.now()}.${format}`);
     const target = outputPath || join(outputDir, safeName);
     if (outputDir) await mkdir(outputDir, { recursive: true });
-    const fileResp = await fetchImpl(data.download_url, { headers: { "User-Agent": USER_AGENT } });
-    if (!fileResp.ok || !fileResp.body) {
-      throw new Error(`Failed to fetch video bytes: HTTP ${fileResp.status}`);
+    const get = () => fetchImpl(data.download_url, { headers: { "User-Agent": agent || USER_AGENT }, signal });
+    let fileResp = await get();
+    // A replay of an answer can include a signed URL older than the URL's own lifetime.
+    if (replayed && jobId && [401, 403].includes(fileResp.status)) {
+      await fileResp.body?.cancel();
+      const fresh = await postJson("/v1/video/download", { job_id: jobId }, { apiKey, baseUrl, fetchImpl, signal, agent });
+      if (!fresh.data?.download_url) throw new Error("The job did not return a fresh link.");
+      data = fresh.data;
+      fileResp = await get();
     }
-    await pipeline(Readable.fromWeb(fileResp.body), createWriteStream(target));
-    savedPath = target;
+    if (!fileResp.ok || !fileResp.body) throw new Error("Failed to fetch video bytes: HTTP " + fileResp.status);
+    const tmp = target + "." + randomUUID() + ".part";
+    try {
+      await pipeline(Readable.fromWeb(fileResp.body), createWriteStream(tmp, { flags: "wx", mode: 0o600 }), { signal });
+      const { size } = await stat(tmp);
+      const expected = fileResp.headers.get("content-length");
+      if (!size || (expected && !fileResp.headers.has("content-encoding") && Number(expected) !== size)) {
+        throw new Error("Incomplete media file. Resume to retrieve the same job.");
+      }
+      if (receipt) {
+        update({ bytes: size });
+        await link(tmp, target); // Atomic and cannot replace another file.
+      } else {
+        await rename(tmp, target);
+      }
+      savedPath = target;
+    } finally {
+      await unlink(tmp).catch(() => {});
+    }
   }
 
   return {
@@ -243,90 +294,143 @@ export async function downloadVideo(url, options = {}) {
     format: data.format ?? format,
     title: data.title ?? null,
     jobId: data.job_id ?? null,
-    creditsUsed: payload.credits_used ?? 0,
+    creditsUsed: delivered,
     savedPath,
   };
 }
 
 function csvEscape(value) {
-  const s = value == null ? "" : String(value);
+  let s = value == null ? "" : String(value);
+  if (/^[=+@\-\t\r]/.test(s)) s = "\x27" + s;
   return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
-/**
- * Download an array of video URLs concurrently with bounded workers, optional progress callback, and optional CSV report.
- * Failed URLs do not abort the batch and cost 0 credits.
- */
+/** Local preview. Counts the same URLs and existing files that the workers will use. */
+export function planBatch(urls, options = {}) {
+  return prepare(urls, { ...options, baseUrl: normalizeBase(options.baseUrl) }).info;
+}
+
 export async function downloadBatch(urls, options = {}) {
+  const release = lockDirectory(options.outputDir);
+  try {
+    return await runBatch(urls, options);
+  } finally {
+    release();
+  }
+}
+
+async function runBatch(urls, options) {
   const {
-    concurrency = 4,
-    quality = "720",
-    format = "mp4",
-    outputDir,
-    writeReport = false,
-    onResult,
-    apiKey,
-    baseUrl,
-    fetchImpl = globalThis.fetch,
-    sleepImpl = sleep,
+    concurrency = 4, quality = "720", format = "mp4", outputDir,
+    writeReport = false, onResult, signal,
   } = options;
-
-  const unique = [...new Set(urls.map((u) => String(u ?? "").trim()).filter(Boolean))];
-  const results = new Array(unique.length);
+  if (!Number.isSafeInteger(concurrency) || concurrency < 1) throw new Error("Choose a positive whole number of workers.");
+  const queue = prepare(urls, { ...options, baseUrl: normalizeBase(options.baseUrl) });
+  const results = new Array(queue.list.length);
+  const pending = [];
+  let reason = null;
+  let paymentUrl = null;
   let cursor = 0;
+  let callbackError;
 
-  async function worker() {
-    while (cursor < unique.length) {
-      const idx = cursor++;
-      const url = unique[idx];
-      try {
-        const res = await downloadVideo(url, {
-          quality,
-          format,
-          outputDir,
-          apiKey,
-          baseUrl,
-          fetchImpl,
-          sleepImpl,
-        });
-        results[idx] = { ok: true, ...res, error: null };
-      } catch (err) {
-        results[idx] = {
-          ok: false,
-          url,
-          status: "failed",
-          downloadUrl: null,
-          savedPath: null,
-          title: null,
-          durationSeconds: null,
-          creditsUsed: 0,
-          error: err instanceof Error ? err.message : String(err),
-        };
-      }
-      if (onResult) {
-        await onResult(results[idx], idx, unique.length);
-      }
+  async function record(idx, fields) {
+    results[idx] = {
+      url: queue.list[idx].url, ok: false, savedPath: null, downloadUrl: null, title: null,
+      durationSeconds: null, creditsUsed: 0, error: null, ...fields,
+    };
+    try {
+      await onResult?.(results[idx], idx, results.length);
+    } catch (error) {
+      callbackError = error;
+      reason = "callback";
     }
   }
 
-  const workers = Math.max(1, Math.min(Number(concurrency) || 1, unique.length || 1));
-  await Promise.all(Array.from({ length: workers }, () => worker()));
+  for (const [idx, row] of queue.list.entries()) {
+    if (row.saved) await record(idx, { ok: true, status: "saved", savedPath: row.path });
+    else if (row.blocked) await record(idx, { status: "blocked", error: row.blocked });
+    else pending.push(idx);
+  }
+  // Existing work has reserved its credits. Let workers waiting for room leave the
+  // next new row for an in-flight call that might finish free (a replay or failure).
+  const priority = idx => {
+    const r = queue.list[idx].receipt;
+    return r?.delivered ? 2 : r?.reserved ? 1 : 0;
+  };
+  pending.sort((a, b) => priority(b) - priority(a));
+  async function worker() {
+    while (cursor < pending.length && !reason && !signal?.aborted) {
+      const idx = pending[cursor];
+      const row = queue.list[idx];
+      if (!queue.canStart(row)) return;
+      const apiKey = resolveKey(options.apiKey);
+      const receipt = queue.reserve(row);
+      cursor++;
+      let current = receipt;
+      let debit = 0;
+      const update = (fields, charge = 0) => {
+        if (fields.delivered) debit = charge;
+        queue.update(row, fields);
+        current = { ...current, ...fields };
+      };
+      try {
+        const res = await downloadVideo(row.source, {
+          apiKey, quality, format, outputPath: row.path, receipt, update, signal,
+          baseUrl: options.baseUrl, fetchImpl: options.fetchImpl, sleepImpl: options.sleepImpl,
+          maxWaitMs: options.maxWaitMs, agent: options.agent,
+        });
+        await record(idx, { ...res, url: row.url, ok: true });
+      } catch (error) {
+        if (error.refused && !current.delivered) update({ reserved: 0 });
+        if (error.status === 402) {
+          reason = "credits";
+          paymentUrl ||= error.paymentUrl || KEY_URL;
+        } else if ([401, 403, 429].includes(error.status)) {
+          reason ||= error.status === 429 ? "rate_limit" : "access";
+        }
+        await record(idx, {
+          status: current.delivered ? "unsaved" : reason || signal?.aborted ? "paused" : "failed",
+          creditsUsed: debit, jobId: current.jobId ?? null,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+  }
+  // Do not release the directory lock while a sibling is still writing files.
+  const workers = Array.from({ length: Math.min(concurrency, pending.length) }, () =>
+    worker().catch(error => { reason = "error"; throw error; }));
+  const ended = await Promise.allSettled(workers);
+  const rejected = ended.find(r => r.status === "rejected");
+  if (rejected) throw rejected.reason;
+  if (callbackError) throw callbackError;
+  if (cursor < pending.length || signal?.aborted) reason ||= signal?.aborted ? "cancelled" : "budget";
+  for (const idx of pending.slice(cursor)) await record(idx, { status: "paused", error: reason });
+  if (callbackError) throw callbackError;
 
   let reportPath = null;
   if (writeReport && outputDir) {
-    await mkdir(outputDir, { recursive: true });
     reportPath = join(outputDir, "report.csv");
     const header = "url,status,saved_path,title,duration_seconds,credits_used,error";
-    const lines = results.map((r) =>
-      [r.url, r.status, r.savedPath, r.title, r.durationSeconds, r.creditsUsed, r.error]
-        .map(csvEscape)
-        .join(","),
-    );
-    await writeFile(reportPath, `${header}\n${lines.join("\n")}\n`, "utf8");
+    const lines = results.map(r =>
+      [r.url, r.status, r.savedPath, r.title, r.durationSeconds, r.creditsUsed, r.error].map(csvEscape).join(","));
+    const tmp = reportPath + "." + randomUUID();
+    await writeFile(tmp, [header, ...lines, ""].join("\n"), { flag: "wx", mode: 0o600 });
+    try {
+      await link(tmp, reportPath);
+    } catch (error) {
+      if (error.code !== "EEXIST") throw error;
+      reportPath = join(outputDir, "report-" + randomUUID() + ".csv");
+      await link(tmp, reportPath);
+    } finally {
+      await unlink(tmp).catch(() => {});
+    }
   }
-
-  const succeeded = results.filter((r) => r.ok).length;
-  const failed = results.length - succeeded;
-  const creditsUsed = results.reduce((sum, r) => sum + (Number(r.creditsUsed) || 0), 0);
-  return { results, total: results.length, succeeded, failed, creditsUsed, reportPath };
+  const succeeded = results.filter(r => r.ok).length;
+  const paused = results.filter(r => r.status === "paused").length;
+  const failed = results.length - succeeded - paused;
+  const creditsUsed = results.reduce((sum, r) => sum + r.creditsUsed, 0);
+  return {
+    results, total: results.length, succeeded, failed, paused, reason, paymentUrl,
+    creditsUsed, reportPath, availableCredits: queue.remaining(),
+  };
 }

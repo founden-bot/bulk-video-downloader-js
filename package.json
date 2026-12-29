@@ -1,7 +1,7 @@
 {
   "name": "bulk-video-downloader",
-  "version": "0.1.2",
-  "description": "Download videos in bulk from YouTube, TikTok, Instagram Reels, Facebook, X (Twitter), Vimeo, and 1,000+ sites as MP4, MP3, or M4A from Node.js. Concurrent worker pool, channel/playlist expansion, CSV report, zero dependencies.",
+  "version": "0.2.0",
+  "description": "Download videos in bulk from YouTube, TikTok, Instagram Reels, Facebook, X (Twitter), Vimeo, and 1,000+ sites as MP4, MP3, or M4A from Node.js. Resume interrupted lists with a credit limit and CSV report. Zero dependencies.",
   "license": "MIT",
   "type": "module",
   "main": "./index.js",
@@ -17,13 +17,14 @@
   },
   "files": [
     "index.js",
+    "queue.js",
     "index.d.ts",
     "bin/cli.js",
     "README.md",
     "LICENSE"
   ],
   "engines": {
-    "node": ">=18"
+    "node": ">=18.7"
   },
   "scripts": {
     "test": "node --test test/*.test.*js"

@@ -3,6 +3,7 @@ export declare const DEFAULT_BASE_URL: string;
 export declare const KEY_URL: string;
 
 export interface BaseOptions {
+  signal?: AbortSignal;
   apiKey?: string;
   baseUrl?: string;
   fetchImpl?: typeof fetch;
@@ -76,10 +77,15 @@ export interface BatchItemResult {
   title: string | null;
   durationSeconds: number | null;
   creditsUsed: number;
+  jobId?: string | null;
   error: string | null;
 }
 
 export interface DownloadBatchOptions extends BaseOptions {
+  /** Credits including existing receipts in outputDir. Without outputDir this limits one invocation. */
+  maxCredits?: number;
+  maxWaitMs?: number;
+  agent?: string;
   concurrency?: number;
   quality?: "360" | "480" | "720" | "1080" | "best";
   format?: "mp4" | "mp3" | "m4a";
@@ -94,10 +100,27 @@ export interface BatchDownloadResult {
   total: number;
   succeeded: number;
   failed: number;
+  paused: number;
+  reason: "budget" | "access" | "rate_limit" | "credits" | "cancelled" | null;
+  paymentUrl: string | null;
+  availableCredits: number | null;
   creditsUsed: number;
   reportPath: string | null;
 }
 
+export interface BatchPlan {
+  total: number;
+  saved: number;
+  blocked: number;
+  creditsPerFile: number;
+  reservedCredits: number;
+  maxNewCredits: number;
+  committedCredits: number;
+  availableCredits: number | null;
+  urls: string[];
+}
+
+export declare function planBatch(urls: string[], options?: DownloadBatchOptions): BatchPlan;
 export declare function extractUrls(text: string): string[];
 export declare function expandList(listUrl: string, options?: { older?: boolean; baseUrl?: string; fetchImpl?: typeof fetch }): Promise<ExpandedListResult>;
 export declare function downloadVideo(url: string, options?: DownloadVideoOptions): Promise<VideoDownloadResult>;

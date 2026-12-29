@@ -1,120 +1,103 @@
 #!/usr/bin/env node
-import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { downloadBatch, expandList, extractUrls, savedKey, signIn } from "../index.js";
+import { parseArgs, stripVTControlCharacters } from "node:util";
+import { downloadBatch, expandList, extractUrls, planBatch, savedKey, signIn } from "../index.js";
 
 const args = process.argv.slice(2);
-if (args.length === 0 || args.includes("--help") || args.includes("-h")) {
-  console.log(
-    "Usage: bulk-video-downloader <file-or-url...> [--out videos] [--format mp4|mp3|m4a] [--quality 720|1080] [--workers 4] [--limit 50] [--expand] [--dry-run] [--report]\n" +
-      "       bulk-video-downloader login    connect this machine to a Suprsonic account (25 free credits, no card)",
-  );
-  process.exit(args.length === 0 ? 1 : 0);
+const help = `Usage: bulk-video-downloader <file-or-url...> [--out videos] [--format mp4|mp3|m4a] [--quality 720|1080] [--workers 4] [--limit N] [--expand] [--max-credits N] [--dry-run] [--report]
+       bulk-video-downloader login
+
+Pass - for standard input. The limit on credits includes previous runs in this folder.
+Repeat the command to resume. Keep the hidden .suprsonic-downloads receipts with your files.`;
+
+function integer(value, flag, min = 1) {
+  const number = Number(value);
+  if (!value.trim() || !Number.isSafeInteger(number) || number < min) throw new Error("Invalid --" + flag);
+  return number;
 }
 
-if (args[0] === "login") {
-  try {
-    await signIn();
-    process.exit(0);
-  } catch (err) {
-    console.error(err instanceof Error ? err.message : String(err));
-    process.exit(1);
-  }
-}
-
-const VALUE_FLAGS = new Set(["--out", "-o", "--format", "-f", "--quality", "-q", "--workers", "-w", "--limit", "-n"]);
-function flagValue(names, fallback) {
-  for (const name of names) {
-    const idx = args.indexOf(name);
-    if (idx >= 0 && args[idx + 1]) return args[idx + 1];
-  }
-  return fallback;
-}
-
-const inputs = [];
-for (let i = 0; i < args.length; i++) {
-  if (VALUE_FLAGS.has(args[i])) {
-    i++;
-    continue;
-  }
-  if (args[i].startsWith("--") || (args[i].startsWith("-") && args[i] !== "-")) {
-    continue;
-  }
-  inputs.push(args[i]);
-}
-
-async function readStdin() {
-  const chunks = [];
-  for await (const chunk of process.stdin) chunks.push(chunk);
-  return Buffer.concat(chunks).toString("utf8");
-}
-
-try {
-  let urls = [];
-  for (const item of inputs) {
-    if (item === "-") {
-      urls.push(...extractUrls(await readStdin()));
-    } else if (/^https?:\/\//i.test(item)) {
-      if (args.includes("--expand")) {
-        const list = await expandList(item, { older: Number(flagValue(["--limit", "-n"], "200")) > 200 });
-        urls.push(...list.videos.map((v) => v.url));
-      } else {
-        urls.push(item);
-      }
-    } else if (existsSync(item)) {
-      urls.push(...extractUrls(await readFile(item, "utf8")));
-    } else {
-      throw new Error(`Input not found or not a URL: ${item}`);
-    }
-  }
-
-  urls = [...new Set(urls)];
-  const limit = Number(flagValue(["--limit", "-n"], "0"));
-  if (limit > 0) urls = urls.slice(0, limit);
-
-  if (urls.length === 0) {
-    console.error("No video URLs found.");
-    process.exit(1);
-  }
-
-  const format = flagValue(["--format", "-f"], "mp4");
-  const quality = flagValue(["--quality", "-q"], "720");
-  const outputDir = flagValue(["--out", "-o"], "videos");
-  const concurrency = Number(flagValue(["--workers", "-w"], "4"));
-  const perVideo = format === "mp4" ? 3 : 2;
-
-  if (args.includes("--dry-run")) {
-    console.log(`${urls.length} URL(s), format=${format}, quality=${quality}, estimated max credits=${urls.length * perVideo}`);
-    for (const u of urls) console.log(u);
-    process.exit(0);
-  }
-
-  // Somebody at a terminal is asked to sign in here, once. A script or a server has nobody to ask, and is told how instead.
-  const hasKey = Boolean((process.env.SUPRSONIC_API_KEY ?? "").trim() || savedKey());
-  if (!hasKey && process.stdin.isTTY && process.stderr.isTTY) {
-    console.error(`${urls.length === 1 ? "This video" : `These ${urls.length} videos`} cost at most ${urls.length * perVideo} credits. It needs you to sign in once.`);
-    await signIn({ say: console.error });
-  }
-
-  const summary = await downloadBatch(urls, {
-    concurrency,
-    quality,
-    format,
-    outputDir,
-    writeReport: args.includes("--report"),
-    onResult: (item, idx, total) => {
-      if (item.ok) {
-        console.log(`[${idx + 1}/${total}] ${item.savedPath ?? item.downloadUrl} (${item.creditsUsed} credits)`);
-      } else {
-        console.error(`[${idx + 1}/${total}] FAILED ${item.url}: ${item.error}`);
-      }
+async function main() {
+  const { values, positionals } = parseArgs({
+    args, allowPositionals: true, options: {
+      help: { type: "boolean", short: "h" }, report: { type: "boolean" }, expand: { type: "boolean" },
+      "dry-run": { type: "boolean" }, "max-credits": { type: "string" },
+      out: { type: "string", short: "o", default: "videos" },
+      quality: { type: "string", short: "q", default: "720" },
+      format: { type: "string", short: "f", default: "mp4" },
+      limit: { type: "string", short: "n" }, workers: { type: "string", short: "w", default: "4" },
     },
   });
-  console.log(
-    `Done: ${summary.succeeded}/${summary.total} saved in ${outputDir} (${summary.creditsUsed} credits used, ${summary.failed} failed)${summary.reportPath ? `. Report: ${summary.reportPath}` : ""}`,
-  );
-  process.exit(summary.failed > 0 && summary.succeeded === 0 ? 1 : 0);
-} catch (err) {
-  console.error(err instanceof Error ? err.message : String(err));
-  process.exit(1);
+  if (values.help || !args.length) {
+    console.log(help);
+    if (!values.help) process.exitCode = 1;
+    return;
+  }
+  if (positionals[0] === "login") {
+    if (values["dry-run"]) throw new Error("Login cannot be previewed.");
+    await signIn();
+    return;
+  }
+  if (!values.out.trim()) throw new Error("Provide an output folder.");
+  const limit = values.limit === undefined ? undefined : integer(values.limit, "limit");
+  const opts = {
+    outputDir: values.out, format: values.format, quality: values.quality,
+    maxCredits: values["max-credits"] === undefined ? undefined : integer(values["max-credits"], "max-credits", 0),
+    concurrency: integer(values.workers, "workers"),
+  };
+  const links = [];
+  for (const item of positionals) {
+    if (item === "-") {
+      const chunks = [];
+      for await (const chunk of process.stdin) chunks.push(chunk);
+      links.push(...extractUrls(Buffer.concat(chunks).toString("utf8")));
+    } else if (/^https?:\/\//i.test(item)) {
+      if (values.expand) {
+        const list = await expandList(item, { older: limit > 200 });
+        links.push(...list.videos.map(v => v.url));
+      } else links.push(item);
+    } else links.push(...extractUrls(await readFile(item, "utf8")));
+  }
+  const plan = planBatch(planBatch(links, opts).urls.slice(0, limit), opts);
+  if (!plan.total) throw new Error("No video URLs found.");
+  const room = plan.availableCredits === null ? "" : `, ${plan.availableCredits} credits left under the folder limit`;
+  console.log(`${plan.total} unique, ${plan.saved} already saved, ${plan.blocked} blocked. ${plan.reservedCredits} credits reserved, up to ${plan.maxNewCredits} new credits for the list${room}.`);
+  if (values["dry-run"]) {
+    for (const url of plan.urls) console.log(stripVTControlCharacters(url));
+    return;
+  }
+  const hasKey = Boolean((process.env.SUPRSONIC_API_KEY ?? "").trim() || savedKey());
+  if (!hasKey && process.stdin.isTTY && process.stderr.isTTY && plan.total > plan.saved + plan.blocked && opts.maxCredits !== 0) {
+    await signIn({ say: console.error });
+  }
+  const abort = new AbortController();
+  const stop = () => abort.abort();
+  process.once("SIGINT", stop);
+  process.once("SIGTERM", stop);
+  try {
+    const summary = await downloadBatch(plan.urls, {
+      ...opts, writeReport: values.report, signal: abort.signal,
+      onResult: (item, idx, total) => {
+        if (item.status === "paused") return;
+        const line = item.ok ? item.savedPath : item.url + " " + item.error;
+        console.error(stripVTControlCharacters(`[${idx + 1}/${total}] ${item.status} ${line} (${item.creditsUsed} credits)`));
+      },
+    });
+    console.log(`${summary.succeeded}/${summary.total} saved in ${opts.outputDir}, ${summary.creditsUsed} credits used this run. ${summary.failed} failed, ${summary.paused} paused.`);
+    if (summary.reportPath) console.log("Report", summary.reportPath);
+    if (summary.paymentUrl) console.error("Add credits to the same account", stripVTControlCharacters(summary.paymentUrl));
+    if (summary.reason === "budget") console.error("Folder limit reached. Increase --max-credits to allow more.");
+    if (summary.reason && !["budget", "credits"].includes(summary.reason)) console.error("Stopped", summary.reason);
+    if (summary.paused || summary.failed) {
+      console.error("Repeat the command with the same output folder to resume.");
+      process.exitCode = 1;
+    }
+  } finally {
+    process.off("SIGINT", stop);
+    process.off("SIGTERM", stop);
+  }
 }
+
+main().catch(error => {
+  console.error(stripVTControlCharacters(String(error.message ?? error)));
+  process.exitCode = 1;
+});

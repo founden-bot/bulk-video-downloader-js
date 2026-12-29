@@ -1,0 +1,43 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "ai.suprsonic/bulk-video-downloader",
+  "title": "Bulk Video Downloader by Suprsonic",
+  "description": "Save a list of videos or audio to a local folder with a credit limit and resumable downloads.",
+  "version": "1.0.0",
+  "websiteUrl": "https://suprsonic.ai/compare/video-download-mcp-server?utm_source=bulk-video-downloader-mcp&utm_medium=registry",
+  "icons": [
+    { "src": "https://suprsonic.ai/images/suprsonic/suprsonic_orb_app_icon.png", "mimeType": "image/png" }
+  ],
+  "repository": {
+    "url": "https://github.com/founden-bot/bulk-video-downloader-js",
+    "source": "github",
+    "subfolder": "mcp"
+  },
+  "packages": [{
+    "registryType": "npm",
+    "identifier": "bulk-video-downloader-mcp",
+    "version": "1.0.0",
+    "transport": { "type": "stdio" },
+    "environmentVariables": [
+      {
+        "name": "SUPRSONIC_DOWNLOAD_DIR",
+        "description": "Absolute path of a dedicated folder for media files, reports and credit receipts.",
+        "format": "filepath",
+        "isRequired": true
+      },
+      {
+        "name": "SUPRSONIC_MAX_CREDITS",
+        "description": "Total credit allowance for this folder across runs. MP4 costs 3 credits, audio costs 2.",
+        "format": "number",
+        "isRequired": true
+      },
+      {
+        "name": "SUPRSONIC_API_KEY",
+        "description": "API key from suprsonic.ai/get-api-key. Optional after running npx bulk-video-downloader login.",
+        "format": "string",
+        "isSecret": true,
+        "isRequired": false
+      }
+    ]
+  }]
+}

@@ -1,0 +1,25 @@
+{
+  "name": "bulk-video-downloader-mcp",
+  "version": "1.0.0",
+  "mcpName": "ai.suprsonic/bulk-video-downloader",
+  "description": "Local MCP server for saving a list of videos or audio files to one folder. Preview cost, set a credit limit and resume after interruption. Works with Claude Code, Codex, Cursor and other stdio clients.",
+  "license": "MIT",
+  "type": "module",
+  "bin": { "bulk-video-downloader-mcp": "server.js" },
+  "files": ["server.js", "server.json", "README.md", "LICENSE"],
+  "engines": { "node": ">=20" },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "bulk-video-downloader": "0.2.0",
+    "zod": "^4.6.7"
+  },
+  "scripts": { "test": "node --test test/*.test.js" },
+  "keywords": ["mcp", "mcp-server", "youtube", "video-downloader", "batch-download", "mp4", "audio", "suprsonic"],
+  "homepage": "https://suprsonic.ai/compare/video-download-mcp-server?utm_source=bulk-video-downloader-mcp&utm_medium=npm",
+  "author": "Suprsonic <support@suprsonic.ai>",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/founden-bot/bulk-video-downloader-js.git",
+    "directory": "mcp"
+  }
+}
