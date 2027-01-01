@@ -1,9 +1,12 @@
+import { EventEmitter } from "node:events";
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { downloadBatch, downloadVideo, expandList, extractUrls, savedKey, signIn } from "../index.js";
+import {
+  downloadBatch, downloadVideo, expandList, extractUrls, freeCreditsStep, openInBrowser, savedKey, signIn, waitForFreeCredits,
+} from "../index.js";
 
 test("extractUrls deduplicates links from CSV, JSON, and prose", () => {
   const urls = extractUrls(
@@ -145,5 +148,83 @@ test("without a key a download says how to get one, and a refused sign-in keeps 
   onAFreshMachine(async () => {
     await assert.rejects(downloadVideo("https://youtu.be/x", { fetchImpl: async () => new Response("{}") }), /bulk-video-downloader login/);
     await assert.rejects(signIn({ say() {}, sleep: async () => {}, fetchImpl: answers({ error: "access_denied" }) }), /Nobody allowed/);
+    await assert.rejects(signIn({ say() {}, fetchImpl: async () => new Response("<!DOCTYPE html>") }), /Make a key here instead: https/);
     assert.equal(savedKey(), "");
   }));
+
+test("the sign-in page opens by itself where the person sits, and its link is shown either way", () =>
+  onAFreshMachine(async () => {
+    for (const [opens, words] of [[true, /Your browser opens this page/], [false, /^Open this link on any device/]]) {
+      const said = [];
+      const got = [];
+      await signIn({
+        say: (line) => said.push(line), sleep: async () => {}, fetchImpl: answers({ access_token: "omk_test" }),
+        open: async (link) => { got.push(link); return opens; },
+      });
+      assert.deepEqual(got, [asked.verification_uri_complete]);
+      assert.match(said[0], words);
+      assert.match(said[0], /app\/connect\?code=ABCD-EFGH/);
+    }
+  }));
+
+test("a browser is opened only on a machine that has one, with a web address and nothing else", async () => {
+  const calls = [];
+  const run = (...call) => {
+    calls.push(call.slice(0, 2));
+    const child = new EventEmitter();
+    child.unref = () => {};
+    setImmediate(() => child.emit(call[0] === "xdg-open" ? "error" : "spawn", new Error("none")));
+    return child;
+  };
+  const link = "https://suprsonic.ai/app/connect?code=A";
+  assert.equal(await openInBrowser(link, { env: {}, platform: "darwin", run }), true);
+  assert.equal(await openInBrowser(link, { env: {}, platform: "win32", run }), true);
+  assert.equal(await openInBrowser(link, { env: { DISPLAY: ":0" }, platform: "linux", run }), false, "no opener installed");
+  assert.deepEqual(calls, [["open", [link]], ["rundll32", ["url.dll,FileProtocolHandler", link]], ["xdg-open", [link]]]);
+  for (const [address, env, platform] of [
+    [link, { SSH_CONNECTION: "1" }, "darwin"], [link, {}, "linux"], ["file:///etc/passwd", {}, "darwin"], ["-a Mail", {}, "darwin"],
+  ]) assert.equal(await openInBrowser(address, { env, platform, run }), false);
+  assert.equal(calls.length, 3);
+});
+
+const unconfirmed = { credits: 0, balance_usd: 0, welcome_credits: { status: "confirm_email", credits: 25, email: "ada@acme.io", action_url: "https://suprsonic.ai/app/api" } };
+const accounts = (...list) => async (url, init) => {
+  assert.equal(String(url), "https://suprsonic.ai/v1/account");
+  assert.equal(init.headers.Authorization, "Bearer omk_test");
+  const next = list.length > 1 ? list.shift() : list[0];
+  if (next instanceof Error) throw next;
+  return new Response(JSON.stringify({ data: next }));
+};
+
+test("a new account is told which email to open, once, and goes on when its free credits are there", async () => {
+  const said = [];
+  const waits = [];
+  const arrived = await waitForFreeCredits({
+    apiKey: "omk_test", say: (line) => said.push(line), sleep: async (ms) => waits.push(ms), personal: true,
+    fetchImpl: accounts(unconfirmed, new Error("dropped"), unconfirmed, { credits: 25 }),
+  });
+  assert.equal(arrived, true);
+  assert.equal(said.length, 2);
+  assert.match(said[0], /in our email to ada@acme\.io: "Confirm your email", from support@suprsonic\.ai.*spam/);
+  assert.equal(said[1], "25 credits are there.");
+  assert.equal(waits.length, 3);
+});
+
+test("nobody waits who has credits, whose account cannot be read, or whose credits come tomorrow", async () => {
+  const quiet = { apiKey: "omk_test", sleep: async () => assert.fail("no wait") };
+  const none = () => assert.fail("nothing to say");
+  assert.equal(await waitForFreeCredits({ ...quiet, say: none, fetchImpl: accounts({ credits: 300 }) }), true);
+  assert.equal(await waitForFreeCredits({ ...quiet, say: none, fetchImpl: accounts(new Error("offline")) }), true);
+  const said = [];
+  const held = { credits: 0, welcome_credits: { status: "held", credits: 25 } };
+  assert.equal(await waitForFreeCredits({ ...quiet, say: (line) => said.push(line), fetchImpl: accounts(held) }), false);
+  assert.match(said[0], /arrive tomorrow/);
+  assert.equal(await waitForFreeCredits({ apiKey: "omk_test", say() {}, sleep: async () => {}, minutes: 1, fetchImpl: accounts(unconfirmed) }), false);
+});
+
+test("the address of an account is shown to a person at a terminal alone", async () => {
+  const step = (personal) => freeCreditsStep({ apiKey: "omk_test", personal, fetchImpl: accounts(unconfirmed) });
+  assert.match(await step(true), /ada@acme\.io/);
+  assert.doesNotMatch(await step(false), /ada@acme\.io/);
+  assert.equal(await freeCreditsStep({ apiKey: "omk_test", fetchImpl: accounts({ credits: 12 }) }), "");
+});

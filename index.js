@@ -4,6 +4,7 @@
  * automatic polling, CSV report export, and no cookies, ffmpeg, or proxies required on your server.
  */
 
+import { spawn } from "node:child_process";
 import { createWriteStream, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { link, mkdir, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { setTimeout as wait } from "node:timers/promises";
@@ -58,11 +59,41 @@ function resolveKey(apiKey) {
 }
 
 /**
+ * Whether a browser on this machine took the link. Over SSH the person's own browser is on another machine, and a Linux
+ * machine without a screen has none to show it in.
+ */
+export async function openInBrowser(link, { env = process.env, platform = process.platform, run = spawn } = {}) {
+  if (env.SSH_CONNECTION || env.SSH_TTY || (platform === "linux" && !env.DISPLAY && !env.WAYLAND_DISPLAY)) return false;
+  let page;
+  try {
+    page = new URL(link);
+  } catch {
+    return false;
+  }
+  if (page.protocol !== "https:") return false;
+  const [command, ...args] = { darwin: ["open"], win32: ["rundll32", "url.dll,FileProtocolHandler"] }[platform] ?? ["xdg-open"];
+  return new Promise((done) => {
+    try {
+      const child = run(command, [...args, page.href], { stdio: "ignore", detached: true });
+      child.once("error", () => done(false));
+      child.once("spawn", () => {
+        child.unref();
+        done(true);
+      });
+    } catch {
+      done(false);
+    }
+  });
+}
+
+/**
  * A key for the person at this terminal with nothing to copy: they open the link `say` shows, on any device, and allow it
- * (OAuth's device grant, RFC 8628). The key is kept on this machine and returned; throws when nobody allowed it.
+ * (OAuth's device grant, RFC 8628). The key is kept on this machine and returned; throws when nobody allowed it. `open`
+ * (such as openInBrowser) gets the link too and answers whether it took it.
  */
 export async function signIn({
   say = console.log,
+  open = null,
   baseUrl,
   fetchImpl = globalThis.fetch,
   sleep = (ms) => new Promise((done) => setTimeout(done, ms)),
@@ -75,12 +106,17 @@ export async function signIn({
     });
     return response.json();
   };
-  const asked = await ask(`${normalizeBase(baseUrl)}/v1/oauth/device`, { client_id: "bulk-video-downloader-js" });
+  // No connection, or a page where the answer should be: the message below says what to do instead.
+  const asked = await ask(`${normalizeBase(baseUrl)}/v1/oauth/device`, { client_id: "bulk-video-downloader-js" }).catch(() => null);
   if (!asked?.verification_uri_complete) {
     throw new Error(`Suprsonic could not start a sign-in. Make a key here instead: ${KEY_URL}`);
   }
+  const opened = open ? await open(asked.verification_uri_complete) : false;
   say(
-    `Open this link on any device and allow it, and this goes on by itself:\n\n  ${asked.verification_uri_complete}\n\n` +
+    (opened
+      ? "Your browser opens this page. Allow it there, and this goes on by itself. On another device, open the same link:"
+      : "Open this link on any device and allow it, and this goes on by itself:") +
+      `\n\n  ${asked.verification_uri_complete}\n\n` +
       `It shows the code ${asked.user_code}. A new account gets 25 free credits, no card. ` +
       `Waiting ${Math.floor(asked.expires_in / 60)} minutes at most.`,
   );
@@ -97,6 +133,79 @@ export async function signIn({
     else if (answer?.error && answer.error !== "authorization_pending") break;
   }
   throw new Error(`Nobody allowed the sign-in. Run it again, or make a key here: ${KEY_URL}`);
+}
+
+/** The account a key belongs to (GET /v1/account, free), or null when it cannot be read now. */
+async function readAccount({ apiKey, baseUrl, fetchImpl = globalThis.fetch } = {}) {
+  try {
+    const response = await fetchImpl(`${normalizeBase(baseUrl)}/v1/account`, {
+      headers: { Authorization: `Bearer ${resolveKey(apiKey)}`, "User-Agent": USER_AGENT },
+    });
+    return response.ok ? ((await response.json()).data ?? null) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * What an account that signed up by email does before its free credits are there, or an empty string when nothing is left
+ * to do. `personal`: whether its address may be shown, which is for the person at the terminal alone.
+ */
+function confirmStep(account, personal) {
+  const free = account?.welcome_credits ?? {};
+  if (account?.credits > 0 || account?.balance_usd > 0) return "";
+  const credits = free.credits || 25;
+  if (free.status === "held") return `Your email is confirmed. Your ${credits} free credits arrive tomorrow (UTC).`;
+  if (free.status !== "confirm_email") return "";
+  return (
+    `Your ${credits} free credits arrive once you click the link in our email${personal && free.email ? ` to ${free.email}` : ""}: ` +
+    `"Confirm your email", from support@suprsonic.ai. It can be in your spam or junk folder.\n` +
+    `Not there? Send it again from ${free.action_url || "https://suprsonic.ai/app/api"}`
+  );
+}
+
+/**
+ * What is left to do before this account's free credits arrive, in words for the person at the terminal; an empty string
+ * when nothing is, or when the account cannot be read now.
+ */
+export async function freeCreditsStep({ apiKey, baseUrl, fetchImpl, personal = Boolean(process.stderr.isTTY) } = {}) {
+  return stripVTControlCharacters(confirmStep(await readAccount({ apiKey, baseUrl, fetchImpl }), personal));
+}
+
+/**
+ * A new account made with an email address has no credits until that address is confirmed, and its first download would be
+ * refused. This says which email to open and returns once the credits are there: true when nothing is left to wait for,
+ * false when they did not come within `minutes`, or come tomorrow.
+ */
+export async function waitForFreeCredits({
+  say = console.log,
+  apiKey,
+  baseUrl,
+  fetchImpl,
+  minutes = 15,
+  personal,
+  sleep = (ms) => new Promise((done) => setTimeout(done, ms)),
+} = {}) {
+  let told = false;
+  for (let waited = 0; waited < minutes * 60; waited += 10) {
+    const account = await readAccount({ apiKey, baseUrl, fetchImpl });
+    if (!account && !told) return true; // the download itself says what is missing
+    if (account) {
+      const step = confirmStep(account, personal ?? Boolean(process.stderr.isTTY));
+      if (!step) {
+        if (told && account.credits) say(`${account.credits} credits are there.`);
+        return true;
+      }
+      if (account.welcome_credits.status !== "confirm_email") {
+        say(stripVTControlCharacters(step));
+        return false;
+      }
+      if (!told) say(stripVTControlCharacters(`${step}\nThis goes on by itself after that, for ${minutes} minutes at most.`));
+      told = true;
+    }
+    await sleep(10_000);
+  }
+  return false;
 }
 
 function normalizeBase(baseUrl) {

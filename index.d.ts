@@ -11,8 +11,24 @@ export interface BaseOptions {
 
 export interface SignInOptions {
   say?: (words: string) => void;
+  /** Gets the link too, and answers whether it opened it (such as openInBrowser). */
+  open?: ((link: string) => boolean | Promise<boolean>) | null;
   baseUrl?: string;
   fetchImpl?: typeof fetch;
+  sleep?: (ms: number) => Promise<unknown>;
+}
+
+export interface FreeCreditsOptions {
+  apiKey?: string;
+  baseUrl?: string;
+  fetchImpl?: typeof fetch;
+  /** Whether the account's own address may be shown. By default only to a person at a terminal. */
+  personal?: boolean;
+}
+
+export interface WaitForFreeCreditsOptions extends FreeCreditsOptions {
+  say?: (words: string) => void;
+  minutes?: number;
   sleep?: (ms: number) => Promise<unknown>;
 }
 
@@ -22,6 +38,12 @@ export declare function keyFile(): string;
 export declare function savedKey(): string;
 /** Shows a link through `say`, waits until the person allowed it, keeps the key on this machine and returns it. */
 export declare function signIn(options?: SignInOptions): Promise<string>;
+/** Opens an https link in this machine's browser and answers whether one took it (never over SSH or without a screen). */
+export declare function openInBrowser(link: string): Promise<boolean>;
+/** What is left to do before a new account's free credits arrive, or an empty string. */
+export declare function freeCreditsStep(options?: FreeCreditsOptions): Promise<string>;
+/** Names the confirmation email of a new account and waits for its free credits; false when they have not come. */
+export declare function waitForFreeCredits(options?: WaitForFreeCreditsOptions): Promise<boolean>;
 
 export interface ListedVideo {
   id: string;

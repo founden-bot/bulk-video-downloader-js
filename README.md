@@ -14,7 +14,7 @@ npx bulk-video-downloader login
 npx bulk-video-downloader links.csv --out ./videos --max-credits 24 --report
 ```
 
-The login command shows a link to open and saves your key locally. For scripts, set `SUPRSONIC_API_KEY` in your environment. [Get a key](https://suprsonic.ai/get-api-key?utm_source=bulk-video-downloader-js&utm_medium=npm) with 25 credits on email confirmation, no card needed.
+The login command opens the sign-in page in your browser, shows its link for another device and saves your key locally. If you sign up with an email address, click the link in the confirmation email: the command waits for your free credits and goes on by itself. For scripts, set `SUPRSONIC_API_KEY` in your environment. [Get a key](https://suprsonic.ai/get-api-key?utm_source=bulk-video-downloader-js&utm_medium=npm) with 25 credits on email confirmation, no card needed.
 
 A successful MP4 costs 3 credits. MP3 or M4A costs 2. A 24-credit limit covers eight videos or twelve audio files. A refused or unavailable video uses zero. Suprsonic charges when it delivers a file link. If the file transfer fails after that, the downloader keeps the job ID and can ask for its link again for 24 hours after completion.
 

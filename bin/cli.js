@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 import { readFile } from "node:fs/promises";
 import { parseArgs, stripVTControlCharacters } from "node:util";
-import { downloadBatch, expandList, extractUrls, planBatch, savedKey, signIn } from "../index.js";
+import {
+  downloadBatch, expandList, extractUrls, freeCreditsStep, openInBrowser, planBatch, savedKey, signIn, waitForFreeCredits,
+} from "../index.js";
 
 const args = process.argv.slice(2);
 const help = `Usage: bulk-video-downloader <file-or-url...> [--out videos] [--format mp4|mp3|m4a] [--quality 720|1080] [--workers 4] [--limit N] [--expand] [--max-credits N] [--dry-run] [--report]
@@ -14,6 +16,14 @@ function integer(value, flag, min = 1) {
   const number = Number(value);
   if (!value.trim() || !Number.isSafeInteger(number) || number < min) throw new Error("Invalid --" + flag);
   return number;
+}
+
+/** Signed in, and the free credits of an account made on the way there. Says so when those are still to come. */
+async function connect(say) {
+  const apiKey = await signIn({ say, open: openInBrowser });
+  if (await waitForFreeCredits({ say, apiKey })) return true;
+  say("Run the same command again once they are there.");
+  return false;
 }
 
 async function main() {
@@ -34,7 +44,7 @@ async function main() {
   }
   if (positionals[0] === "login") {
     if (values["dry-run"]) throw new Error("Login cannot be previewed.");
-    await signIn();
+    await connect(console.log);
     return;
   }
   if (!values.out.trim()) throw new Error("Provide an output folder.");
@@ -67,7 +77,10 @@ async function main() {
   }
   const hasKey = Boolean((process.env.SUPRSONIC_API_KEY ?? "").trim() || savedKey());
   if (!hasKey && process.stdin.isTTY && process.stderr.isTTY && plan.total > plan.saved + plan.blocked && opts.maxCredits !== 0) {
-    await signIn({ say: console.error });
+    if (!(await connect(console.error))) {
+      process.exitCode = 1;
+      return;
+    }
   }
   const abort = new AbortController();
   const stop = () => abort.abort();
@@ -84,7 +97,10 @@ async function main() {
     });
     console.log(`${summary.succeeded}/${summary.total} saved in ${opts.outputDir}, ${summary.creditsUsed} credits used this run. ${summary.failed} failed, ${summary.paused} paused.`);
     if (summary.reportPath) console.log("Report", summary.reportPath);
-    if (summary.paymentUrl) console.error("Add credits to the same account", stripVTControlCharacters(summary.paymentUrl));
+    // An account whose free credits wait on its confirmation email is told that, never to buy some first.
+    const step = summary.reason === "credits" ? await freeCreditsStep() : "";
+    if (step) console.error(step);
+    else if (summary.paymentUrl) console.error("Add credits to the same account", stripVTControlCharacters(summary.paymentUrl));
     if (summary.reason === "budget") console.error("Folder limit reached. Increase --max-credits to allow more.");
     if (summary.reason && !["budget", "credits"].includes(summary.reason)) console.error("Stopped", summary.reason);
     if (summary.paused || summary.failed) {
